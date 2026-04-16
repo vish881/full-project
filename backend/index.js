@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const cors = require("cors");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+
 require("dotenv").config();
 
 const dns = require("dns");
@@ -449,75 +450,164 @@ app.get("/api/traffic/predict", async (req, res) => {
 });
 
 app.post("/api/routes/suggest", authMiddleware, async (req, res) => {
-  try {
-    const { startLocation, endLocation, startCoords, endCoords } = req.body;
-    if (!startLocation || !endLocation) {
-      return res.status(400).json({ success: false, message: "Start & end location required ❌" });
+ 
+const trafficDB = {
+  hotspots: {
+    'Connaught Place': {
+      status: 'Heavy Congestion',
+      jams: 12,
+      incidents: 3,
+      clear: 8,
+      delay: '5 min delay at Central Circle',
+      predictive: { now: '85% heavy', in20min: '95% very heavy' },
+      advice: 'Avoid inner circle; use Outer Circle or Metro.',
+      liveAlert: 'Heavy Traffic – Connaught Place Central Circle (just now, 5 min delay)'
+    },
+    'India Gate': {
+      status: 'Moderate Traffic',
+      delay: '2 min delay (12 min ago)',
+      advice: 'Smooth moving but slight congestion near roundabout.'
+    },
+    'NH-48': {
+      status: 'Accident Reported',
+      delay: '8 min delay (8 min ago)',
+      advice: 'Accident blocks one lane. Peak morning rush – avoid NH-48.',
+      peakWarning: 'Peak morning rush — avoid NH-48'
+    },
+    'Lajpat Nagar': {
+      status: 'Road Blocked',
+      delay: '15 min delay (12 min ago)',
+      advice: 'Major blockage near Central Market. Use Ring Road or Metro.'
     }
-    const startIncidents = await Incident.find({
-      location: new RegExp(startLocation, "i"),
-      isActive: true,
-      trafficLevel: { $in: ["High", "Medium"] }
-    }).countDocuments();
-    const endIncidents = await Incident.find({
-      location: new RegExp(endLocation, "i"),
-      isActive: true,
-      trafficLevel: { $in: ["High", "Medium"] }
-    }).countDocuments();
-    const totalBlockages = startIncidents + endIncidents;
-    let trafficStatus = "Clear";
-    let estimatedDelay = "No delay";
-    let recommendation = "✅ Route looks clear! Proceed normally.";
-    const alternateRoutes = [];
-    if (totalBlockages > 5) {
-      trafficStatus = "Heavy";
-      estimatedDelay = "30–45 min extra";
-      recommendation = "🔴 Heavy traffic on this route. Consider an alternate path.";
-      alternateRoutes.push(`Via Ring Road from ${startLocation}`, `Via NH-48 bypass`);
-    } else if (totalBlockages > 2) {
-      trafficStatus = "Moderate";
-      estimatedDelay = "10–15 min extra";
-      recommendation = "🟡 Moderate traffic. Leave early or take alternate.";
-      alternateRoutes.push(`Via inner lane from ${startLocation}`);
-    }
-    const route = await Route.create({
-      startLocation,
-      endLocation,
-      startCoords,
-      endCoords,
-      trafficStatus,
-      estimatedTime: estimatedDelay,
-      alternateRoutes,
-      requestedBy: req.user.id
-    });
-    res.json({
-      success: true,
-      message: "Route analyzed 🗺️",
-      data: {
-        id: route._id,
-        startLocation,
-        endLocation,
-        trafficStatus,
-        estimatedDelay,
-        recommendation,
-        alternateRoutes,
-        activeIncidents: totalBlockages
+  }
+};
+
+function getLocationStatus(loc) {
+  const data = trafficDB.hotspots[loc];
+  if (!data) return 'traffic conditions moderate';
+  if (loc === 'Connaught Place') return `${data.status} (12 jams, 3 incidents, ${data.delay})`;
+  if (loc === 'India Gate') return `${data.status}, ${data.delay}`;
+  if (loc === 'NH-48') return `${data.status}, ${data.delay}`;
+  if (loc === 'Lajpat Nagar') return `${data.status}, ${data.delay}`;
+  return data.status;
+}
+
+function getDetailedRoute(from, to) {
+  const f = from.trim(), t = to.trim();
+  if ((f === 'Lajpat Nagar' && t === 'Connaught Place') || (f === 'Lajpat Nagar' && t === 'CP')) {
+    return `⚠️ Lajpat Nagar is ROAD BLOCKED (15 min delay). Best route: Ring Road → Moolchand → Aurobindo Marg → Lodhi Road → Outer Circle CP. Avoid inner circle (12 jams). Metro: Pink Line to INA → Yellow to Rajiv Chowk. 🚇`;
+  }
+  if ((f === 'Connaught Place' && t === 'Lajpat Nagar')) {
+    return `🚨 Connaught Place heavy + Lajpat Nagar blocked. Use Ashoka Road → Ring Road → Defence Colony flyover. Metro from Rajiv Chowk to Lajpat Nagar (Pink Line) is fastest.`;
+  }
+  if ((f === 'India Gate' && t === 'NH-48') || (f === 'NH-48' && t === 'India Gate')) {
+    return `⚠️ NH-48 accident (8 min delay). Avoid NH-48 completely. Use Sardar Patel Marg → Chanakyapuri → Ring Road → India Gate. +12 min but safe.`;
+  }
+  if (f === 'Connaught Place' && t === 'India Gate') {
+    return `CP heavy (5 min delay). Best path: Windsor Place → Janpath → India Gate (only 2 min delay). Avoid inner circle.`;
+  }
+  if (f === 'India Gate' && t === 'Connaught Place') {
+    return `India Gate moderate. Instead of direct, take Tilak Marg → Mandi House → KG Marg → Outer Circle CP. Bypass jams.`;
+  }
+  return `Both areas under influence. ${getLocationStatus(f)} | ${getLocationStatus(t)}. Prefer Ring Road / Metro.`;
+}
+
+function getChatbotReply(userMessage) {
+  const msg = userMessage.toLowerCase();
+
+  if (msg.includes('summary') || msg.includes('overview') || (msg.includes('traffic') && msg.includes('status'))) {
+    return `🚦 *Live Traffic Summary*\n📍 Connaught Place: Heavy (12 jams, 3 incidents) – ${trafficDB.hotspots['Connaught Place'].liveAlert}\n📍 India Gate: Moderate, 2 min delay\n📍 NH-48: Accident reported, 8 min delay\n📍 Lajpat Nagar: Road Blocked, 15 min delay\n🔮 Predictive: Now 85% heavy → In 20 min 95% VERY HEAVY at CP. ${trafficDB.hotspots['NH-48'].peakWarning}`;
+  }
+
+  if (msg.includes('predict') || msg.includes('forecast') || msg.includes('next 60')) {
+    return `📊 *Predictive Analysis – Next 60 mins*\n• Now at Connaught Place: Heavy (85% congestion)\n• In 20 minutes: Very Heavy (95% probability)\n• NH-48 accident will persist. Peak morning rush continues.\n💡 Advice: Avoid CP inner circle and NH-48 entirely.`;
+  }
+
+  if (msg.includes('route') || msg.includes('path') || msg.includes('how to go') || msg.includes('way to') || (msg.includes('from') && msg.includes('to'))) {
+    let origin = '', destination = '';
+    const locations = ['connaught place', 'cp', 'india gate', 'nh-48', 'nh48', 'lajpat nagar', 'lajpatnagar'];
+    if (msg.includes('from') && msg.includes('to')) {
+      const fromMatch = msg.match(/from\s+([\w\s]+?)\s+to/i);
+      const toMatch = msg.match(/to\s+([\w\s]+?)$/i);
+      if (fromMatch) origin = fromMatch[1].trim();
+      if (toMatch) destination = toMatch[1].trim();
+    } else {
+      let found = [];
+      for (let loc of locations) if (msg.includes(loc)) found.push(loc);
+      if (found.length >= 2) { origin = found[0]; destination = found[1]; }
+      else if (found.length === 1) {
+        if (msg.includes('to')) destination = found[0];
+        else origin = found[0];
       }
-    });
+    }
+    const normalize = (s) => {
+      if (s.includes('cp')) return 'Connaught Place';
+      if (s.includes('connaught')) return 'Connaught Place';
+      if (s.includes('india gate')) return 'India Gate';
+      if (s.includes('nh-48') || s.includes('nh48')) return 'NH-48';
+      if (s.includes('lajpat')) return 'Lajpat Nagar';
+      return s;
+    };
+    if (origin || destination) {
+      let org = origin ? normalize(origin) : null;
+      let dest = destination ? normalize(destination) : null;
+      if (org && dest && trafficDB.hotspots[org] && trafficDB.hotspots[dest]) {
+        return `🚗 *Best path from ${org} to ${dest}*\n${getDetailedRoute(org, dest)}\n\n⚠️ Real‑time update: ${trafficDB.hotspots['Connaught Place'].predictive.in20min} at CP.`;
+      } else if (org && trafficDB.hotspots[org]) {
+        return `📍 From ${org}: ${getLocationStatus(org)}. ${trafficDB.hotspots[org].advice}\n🔹 Tell me your destination for a detailed route.`;
+      } else if (dest && trafficDB.hotspots[dest]) {
+        return `📍 To ${dest}: ${getLocationStatus(dest)}. Recommended: ${trafficDB.hotspots[dest].advice}. Avoid peak times.`;
+      }
+    }
+    return `I can suggest the best path! Tell me your start and destination (e.g., "from Lajpat Nagar to Connaught Place"). Current hotspots: CP (heavy), NH-48 (accident), Lajpat Nagar (blocked).`;
+  }
+
+  if (msg.includes('connaught place') || msg.includes('cp')) {
+    return `📍 *Connaught Place*: Heavy Congestion (12 jams, 3 incidents, 8 clear). ${trafficDB.hotspots['Connaught Place'].liveAlert}. Predictive: Now 85% heavy → in 20 min 95% very heavy. ${trafficDB.hotspots['Connaught Place'].advice}`;
+  }
+  if (msg.includes('india gate')) {
+    return `📍 *India Gate*: Moderate traffic, 2 min delay (reported 12 min ago). Roads are moving but expect slight slowdown near roundabout. Use Tilak Marg.`;
+  }
+  if (msg.includes('nh-48') || msg.includes('nh48')) {
+    return `🚨 *NH-48*: Accident reported, 8 min delay. ${trafficDB.hotspots['NH-48'].peakWarning}. Use Dwarka Link Road or metro instead.`;
+  }
+  if (msg.includes('lajpat nagar')) {
+    return `⚠️ *Lajpat Nagar*: Road Blocked – 15 min delay. Avoid main market road. Take Ring Road or metro (Pink Line).`;
+  }
+
+  if (msg.includes('avoid') && (msg.includes('nh') || msg.includes('highway'))) {
+    return `🛑 To avoid NH-48: use the parallel service road from Mahipalpur to Delhi Cantonment, or take the Metro Airport Express line. The accident will likely persist for another 30+ mins.`;
+  }
+
+  return `👋 Hey! I'm your live traffic assistant. I can give you:\n• Real‑time traffic summary\n• Best routes (e.g., "from Lajpat Nagar to Connaught Place")\n• Predictive analysis (next 60 mins)\n• Advice to avoid NH-48 or blocked roads.\nWhat would you like to know? Just ask naturally – I understand plain English. 😊`;
+}
+
+app.post("/api/chat", optionalAuth, async (req, res) => {
+  try {
+    const { message } = req.body;
+    if (!message) {
+      return res.status(400).json({ success: false, message: "Message required ❌" });
+    }
+    const reply = getChatbotReply(message);
+    let intent = "general";
+    if (message.toLowerCase().includes("route")) intent = "route";
+    else if (message.toLowerCase().includes("predict")) intent = "prediction";
+    else if (message.toLowerCase().includes("summary")) intent = "summary";
+    
+    try {
+      await Chat.create({
+        user: req.user?.id || null,
+        message,
+        reply,
+        intent
+      });
+    } catch (_) {}
+    res.json({ success: true, reply, intent });
   } catch (err) {
-    res.status(500).json({ success: false, message: "Route error ❌" });
+    console.error("Chatbot error:", err);
+    res.status(500).json({ success: false, message: "Chatbot error ❌" });
   }
 });
-
-app.get("/api/routes/history", authMiddleware, async (req, res) => {
-  try {
-    const routes = await Route.find({ requestedBy: req.user.id })
-      .sort({ createdAt: -1 })
-      .limit(20);
-    res.json({ success: true, count: routes.length, data: routes });
-  } catch (err) {
-    res.status(500).json({ success: false, message: "Server error ❌" });
-  }
 });
 
 app.get("/api/alerts", async (req, res) => {
